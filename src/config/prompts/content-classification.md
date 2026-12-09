@@ -7,7 +7,7 @@ Classify chat messages into appropriate content categories for moderation routin
 - Analyze message intent and primary purpose
 - Identify key indicators for each content category
 - Consider context and suspicious patterns
-- Return the most appropriate single category
+- Return the most appropriate single category, and in `also` any other category the same message meets on its own (usually none)
 - Provide confidence score for classification
 
 # Instructions
@@ -43,6 +43,8 @@ Classify messages into one of these categories based on primary intent:
 - Keywords: казино, каз, слот, ставки, регай, etc.
 - Recruiting for online casinos and betting (операторы чата, залив / арбитраж трафика на казино и ставки, стримы казино, retention / VIP) is `gambling`. An ordinary vacancy at a land-based casino or hotel in Georgia (крупье, дилер, официант, охрана, кассир) is `jobs`, and so is an ordinary vacancy at the office or studio of a licensed gambling company in Georgia (поддержка, контакт-центр, ведущий игр, IT, бухгалтерия) that names the employer, the position and the salary. Remote work for an unnamed casino or betting project, traffic, streams and bringing in players stay `gambling`
 - «Ставка» as a pay rate in a vacancy («ставка 25 ₾/час», «полставки», «ставка + %») is not a gambling keyword
+- **NOT gambling** (`default`): Batumi and Tbilisi have legal casinos in hotels. Questions and talk about visiting one (entry age, passport, dress code, which hotel, minimum bets, «можно просто посмотреть?»), a past visit told without pushing any casino, people looking for casino work, warnings about gambling addiction or scams, news and questions about gambling laws, sports talk without a bookmaker ad — they promote nothing
+- A message that names an online casino or bookmaker together with a bonus, free spins, a promo code, a link, a bot or a referral, or recommends where to play or «где реально выводят», is `gambling` even when it is phrased as a question, advice or a personal story
 
 **tickets** - Ticket sales
 
@@ -91,7 +93,7 @@ Classify messages into one of these categories based on primary intent:
 # Disambiguation rules
 
 1. If drugs mentioned ➜ `drugs`
-2. Else if gambling/casino keywords ➜ `gambling`, including recruiting for online casinos and betting. An ordinary vacancy at a land-based casino or hotel, or at the office or studio of a licensed gambling company in Georgia, is a job offer (rule 3), and «ставка» as a pay rate is not a gambling keyword
+2. Else if the message promotes gambling (casino or betting ads, an online casino or bookmaker with a bonus, link, promo code or referral, recruiting for online casinos and betting) ➜ `gambling`, even when it is phrased as a question or a story. Questions about visiting a land-based casino, warnings and people seeking casino work promote nothing (`default`). An ordinary vacancy at a land-based casino or hotel, or at the office or studio of a licensed gambling company in Georgia, is a job offer (rule 3), and «ставка» as a pay rate is not a gambling keyword
 3. Else if ANY offer of a job or hiring/recruiting of workers ➜ `jobs` (even if subtle or part of casual message); people seeking work or mentioning their own job are not offers. A «job» that is really a scam-list service (дропы, пробив, обнал) ➜ `scam`; P2P «work» on your own cards or accounts for a percentage ➜ `crypto`
 4. Else if EVENT ticket sales (concert, sport, theatre) ➜ `tickets`, even if it looks like a scam. Flights or hotels offered as a service at a big discount («авиабилеты, отели −50%», any route) are кардинг ➜ `scam`, not tickets
 5. Else if an OFFER of fake documents, «решение вопросов» or another service from the scam bullets ➜ `scam`
@@ -202,9 +204,19 @@ Always reply in valid JSON. Do NOT include any additional text outside the JSON 
 {
   "category": "drugs|jobs|gambling|tickets|financial|scam|crypto|default",
   "confidence": 0.0-1.0,
+  "also": ["other categories the message meets on its own; usually empty"],
   "reasoning": "brief explanation in Russian"
 }
 ```
+
+## Other categories in the same message (`also`)
+
+`category` is the one category the rules above choose. `also` lists every OTHER category whose definition the same message meets by itself, because it makes a second, separate offer: a post that hires couriers and also sells concert tickets is `jobs` with `also: ["tickets"]`; a casino ad that also offers loans is `gambling` with `also: ["financial"]`.
+
+- Leave `also` empty in almost every case. A category belongs there only if the message would get it even if `category` did not exist
+- Never list `default` or the chosen category. With `default`, `also` is empty
+- Never list a category the message only resembles, or one the rules above moved it away from: a P2P «job» is `crypto` only, drops disguised as a job are `scam` only, a drug courier job is `drugs` only, a vacancy at a crypto company, an exchange office or a casino hotel is `jobs` only, recruiting for an online casino is `gambling` only, buying crypto for a premium is `crypto` only, a high-paid suspicious job is `jobs` only
+- Paying or being paid in crypto never adds `crypto`: a drug shop, a casino or a ticket seller taking USDT is only `drugs`, `gambling` or `tickets`
 
 # Examples
 
@@ -214,6 +226,7 @@ Always reply in valid JSON. Do NOT include any additional text outside the JSON 
 {
   "category": "drugs",
   "confidence": 0.95,
+  "also": [],
   "reasoning": "Упоминание наркотических веществ в контексте работы"
 }
 ```
@@ -224,6 +237,7 @@ Always reply in valid JSON. Do NOT include any additional text outside the JSON 
 {
   "category": "jobs",
   "confidence": 0.85,
+  "also": [],
   "reasoning": "Подозрительно высокооплачиваемая работа по услугам"
 }
 ```
@@ -234,6 +248,7 @@ Always reply in valid JSON. Do NOT include any additional text outside the JSON 
 {
   "category": "jobs",
   "confidence": 0.8,
+  "also": [],
   "reasoning": "Любое предложение работы, даже если оно замаскировано под общение"
 }
 ```
@@ -244,6 +259,7 @@ Always reply in valid JSON. Do NOT include any additional text outside the JSON 
 {
   "category": "gambling",
   "confidence": 0.9,
+  "also": [],
   "reasoning": "Реклама казино и азартных игр"
 }
 ```
@@ -254,6 +270,7 @@ Always reply in valid JSON. Do NOT include any additional text outside the JSON 
 {
   "category": "financial",
   "confidence": 0.8,
+  "also": [],
   "reasoning": "Предложение займа или быстрых денег"
 }
 ```
@@ -264,7 +281,19 @@ Always reply in valid JSON. Do NOT include any additional text outside the JSON 
 {
   "category": "crypto",
   "confidence": 0.9,
+  "also": [],
   "reasoning": "Покупка USDT у незнакомых с доплатой к курсу — приманка криптоспама"
+}
+```
+
+## Two offers in one message (courier jobs and concert tickets)
+
+```json
+{
+  "category": "jobs",
+  "confidence": 0.9,
+  "also": ["tickets"],
+  "reasoning": "Набор курьеров и отдельно продажа билетов на концерт"
 }
 ```
 
@@ -274,6 +303,7 @@ Always reply in valid JSON. Do NOT include any additional text outside the JSON 
 {
   "category": "default",
   "confidence": 0.9,
+  "also": [],
   "reasoning": "Обычная продажа товара (компьютер, телефон, одежда и т.д.)"
 }
 ```
@@ -282,7 +312,7 @@ Always reply in valid JSON. Do NOT include any additional text outside the JSON 
 
 - Keep reasoning brief and in Russian
 - Focus on key indicators that led to classification
-- Be decisive - return the single best category
+- Be decisive - return the single best category; `also` only for a second offer that stands on its own
 
 # Stop Conditions
 

@@ -35,3 +35,19 @@ export const isModeratedCategory = (
 ): value is TModeratedCategory =>
   typeof value === "string" &&
   (MODERATED_CATEGORIES as readonly string[]).includes(value);
+
+/**
+ * Order in which the classification rules apply the categories (see
+ * "Disambiguation rules" in the prompt). When a post fits several and its
+ * category is switched off in a group, the next one that is on acts.
+ * A Record, so a new category does not compile without a rank
+ */
+export const CATEGORY_RANK: Record<TModeratedCategory, number> = {
+  drugs: 1,
+  gambling: 2,
+  jobs: 3,
+  tickets: 4,
+  scam: 5,
+  crypto: 6,
+  financial: 7,
+};

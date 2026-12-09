@@ -13,13 +13,6 @@ export interface IConfig {
     dailyLimit: number;
     minConfidence: number;
   };
-  moderation: {
-    thresholds: {
-      ban: number;
-      mute: number;
-      delete: number;
-    };
-  };
   logging: {
     level: string;
   };

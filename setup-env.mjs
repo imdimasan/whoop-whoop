@@ -50,14 +50,6 @@ const setup = async () => {
   console.log("Example: postgresql://username:password@host:port/database");
   const databaseUrl = await question("PostgreSQL Database URL: ");
 
-  console.log("\nAction thresholds (0.0-1.0, higher = stricter):");
-  const banThreshold =
-    (await question("Ban threshold (default: 0.95): ")) || "0.95";
-  const muteThreshold =
-    (await question("Mute threshold (default: 0.8): ")) || "0.8";
-  const deleteThreshold =
-    (await question("Delete/Warning threshold (default: 0.3): ")) || "0.3";
-
   // Create .env content
   const envContent = `# Telegram Bot Configuration
 BOT_TOKEN=${botToken}
@@ -70,12 +62,7 @@ DATABASE_URL=${databaseUrl}
 
 # Bot Configuration
 BOT_USERNAME=${botUsername}
-LOG_LEVEL=info
-
-# Action Thresholds (0.0-1.0)
-BAN_THRESHOLD=${banThreshold}
-MUTE_THRESHOLD=${muteThreshold}
-DELETE_THRESHOLD=${deleteThreshold}`;
+LOG_LEVEL=info`;
 
   // Write .env file
   writeFileSync(".env", envContent);

@@ -6,6 +6,7 @@ import classifyContent, {
 } from "../helpers/classify-content.js";
 import getActionForContentType from "../helpers/get-action.js";
 import getSeverityForContentType from "../helpers/get-severity.js";
+import { TModeratedCategory } from "../interfaces/i-content.js";
 
 const NO_ACTION: IModerationResult = {
   shouldModerate: false,
@@ -68,23 +69,31 @@ export const analyzeMessage = async (
       return NO_ACTION;
     }
 
-    // Determine action based on content type
-    const { action, reason } = getActionForContentType(contentType);
+    // Action and notice for one category of the verdict
+    const resultFor = (category: TModeratedCategory): IModerationResult => {
+      const { action, reason } = getActionForContentType(category);
 
-    const result = {
-      shouldModerate: action !== "none",
-      // The public notice says when the picture decided it: helps admins
-      // review bans of posts whose text looks harmless
-      reason: isImagePost ? `${reason} (по изображению)` : reason,
-      severity: getSeverityForContentType(contentType),
-      suggestedAction: action,
-      confidence: classification.confidence,
-      category: contentType,
+      return {
+        shouldModerate: action !== "none",
+        // The public notice says when the picture decided it: helps admins
+        // review bans of posts whose text looks harmless
+        reason: isImagePost ? `${reason} (по изображению)` : reason,
+        severity: getSeverityForContentType(category),
+        suggestedAction: action,
+        confidence: classification.confidence,
+        category,
+      };
+    };
+
+    const result: IModerationResult = {
+      ...resultFor(contentType),
+      alternatives: classification.also.map(resultFor),
     };
 
     logger.info("Message analysis result", {
       action: result.suggestedAction,
       reason: result.reason,
+      also: classification.also,
     });
 
     return result;

@@ -21,8 +21,9 @@ import {
   updateGroupSettings,
 } from "../services/database.js";
 import {
-  invalidateChatPolicy,
+  parseChatSettings,
   parseDisabledCategories,
+  policyChanged,
 } from "../services/chat-policy.js";
 import { getChatAdmin, isAdminMessage } from "../helpers/chat-admin.js";
 import parseUsernames from "../helpers/parse-usernames.js";
@@ -152,11 +153,21 @@ const buildMainMenu = async (chatId: number): Promise<IMenu> => {
     readGroupSettings(chatId),
     listWhitelist(chatId),
   ]);
-  // Moderation falls back to the same defaults while the database is down
-  const settings = stored ?? {};
-  const muteDuration = settings.muteDurationMinutes || 60;
-  const maxReports = settings.maxReports || 10;
-  const deleteReportedMessages = settings.deleteReportedMessages !== false;
+  // Unknown while the database is down: moderation keeps using the last
+  // values it read, which may differ from the defaults
+  const values = stored ? parseChatSettings(stored) : null;
+  const muteDuration = values ? String(values.muteDurationMinutes) : "?";
+  const maxReports = values ? String(values.maxReports) : "?";
+  const deleteReportedMessages = values
+    ? values.deleteReportedMessages
+      ? "Да"
+      : "Нет"
+    : "?";
+  const deleteIcon = values
+    ? values.deleteReportedMessages
+      ? "✅"
+      : "❌"
+    : "?";
   const totalTopics = MODERATED_CATEGORIES.length;
   // Unknown while the database is down: moderation keeps the last known topics
   const enabledTopics = stored
@@ -169,9 +180,7 @@ const buildMainMenu = async (chatId: number): Promise<IMenu> => {
 <b>Текущие настройки:</b>
 🔇 Длительность мута: <code>${muteDuration}</code> минут
 📊 Максимум жалоб на сообщение: <code>${maxReports}</code>
-🗑 Удалять сообщения при бане: <code>${
-    deleteReportedMessages ? "Да" : "Нет"
-  }</code>
+🗑 Удалять сообщения при бане: <code>${deleteReportedMessages}</code>
 🧩 Темы модерации: <code>${enabledTopics} из ${totalTopics}</code>
 🛡 Белый список: <code>${whitelistSize}</code>
 
@@ -192,7 +201,7 @@ const buildMainMenu = async (chatId: number): Promise<IMenu> => {
     ],
     [
       InlineKeyboard.text(
-        `🗑 Удалять сообщения (${deleteReportedMessages ? "✅" : "❌"})`,
+        `🗑 Удалять сообщения (${deleteIcon})`,
         "settings_delete_messages"
       ),
     ],
@@ -228,7 +237,7 @@ const buildTopicsMenu = (disabled: ReadonlySet<TModeratedCategory>): IMenu => {
 
   const text = `🧩 <b>Темы модерации</b>
 
-Бот действует только по включённым темам. Сообщения на выключенную тему он пропускает, на них можно пожаловаться через /report.
+Бот действует только по включённым темам. Сообщения на выключенную тему он пропускает (если в них нет отдельного предложения по включённой теме), на них можно пожаловаться через /report.
 
 ${lines.join("\n")}
 
@@ -391,13 +400,17 @@ const saveSetting = async (
   patch: Record<string, unknown>,
   successMessage: string
 ): Promise<void> => {
-  const success = await updateGroupSettings(chatId, patch);
+  const saved = await updateGroupSettings(chatId, patch);
+
+  if (saved) {
+    policyChanged(chatId, { settings: saved });
+  }
 
   await ctx.answerCallbackQuery();
 
   await editMenu(
     ctx,
-    success
+    saved
       ? {
           text: successMessage,
           keyboard: buildKeyboard([
@@ -458,10 +471,7 @@ const switchTopic = async (
     return;
   }
 
-  invalidateChatPolicy(chatId, (policy) => ({
-    ...policy,
-    disabledCategories: parseDisabledCategories(settings),
-  }));
+  policyChanged(chatId, { settings });
 
   await ctx.answerCallbackQuery({
     text: `${topicLabels[category].title}: ${
@@ -567,10 +577,7 @@ const removeFromWhitelist = async (
   }
 
   // Also when another admin removed it first: it is gone either way
-  invalidateChatPolicy(chatId, (policy) => ({
-    ...policy,
-    whitelist: policy.whitelist.filter((entry) => entry.id !== entryId),
-  }));
+  policyChanged(chatId, { removedEntryId: entryId });
 
   await ctx.answerCallbackQuery({
     text: result.removed
@@ -825,7 +832,7 @@ export const handleWhitelistReply = async (
 
     if (result) {
       saved = true;
-      invalidateChatPolicy(chat.id);
+      policyChanged(chat.id);
       notice = describeAddResult(result, invalid);
     } else {
       notice =

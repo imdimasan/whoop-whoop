@@ -48,6 +48,12 @@ export const initializeTables = async (): Promise<void> => {
         UNIQUE(message_id, reporter_user_id)
       )
     `);
+    // Message ids are numbered per chat: a report is unique per chat. The old
+    // key above stays for now: the previous release's insert names it in ON
+    // CONFLICT, so dropping it would break /report after a rollback
+    await pool.query(
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_message_reports_chat_message_reporter ON message_reports(chat_id, message_id, reporter_user_id)`
+    );
 
     // Create group_settings table
     await pool.query(`
@@ -181,21 +187,24 @@ export const addReport = async (
   alreadyReported: boolean;
 }> => {
   try {
-    // Try to insert report (will fail if already exists due to UNIQUE constraint)
+    // A repeated report hits a unique key and inserts nothing. No conflict
+    // target: either key may fire (the old one also for the same message id
+    // reported by the same person in another chat)
     const insertResult = await pool.query(
-      `INSERT INTO message_reports (message_id, chat_id, target_user_id, reporter_user_id) 
-       VALUES ($1, $2, $3, $4) 
-       ON CONFLICT (message_id, reporter_user_id) DO NOTHING 
+      `INSERT INTO message_reports (message_id, chat_id, target_user_id, reporter_user_id)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT DO NOTHING
        RETURNING id`,
       [messageId, chatId, targetUserId, reporterUserId]
     );
 
     const alreadyReported = insertResult.rows.length === 0;
 
-    // Get total report count for this specific message
+    // Message ids are numbered per chat: count this chat's message only,
+    // or reports from another group could ban the author of this one
     const countResult = await pool.query(
-      `SELECT COUNT(*) as count FROM message_reports WHERE message_id = $1`,
-      [messageId]
+      `SELECT COUNT(*) as count FROM message_reports WHERE chat_id = $1 AND message_id = $2`,
+      [chatId, messageId]
     );
 
     const reportCount = parseInt(countResult.rows[0].count);
@@ -244,39 +253,32 @@ export const readGroupSettings = async (
 };
 
 /**
- * Get group settings (defaults when the database failed)
- * @example
- * const settings = await getGroupSettings(-1001);
- */
-export const getGroupSettings = async (
-  chatId: number
-): Promise<Record<string, any>> => (await readGroupSettings(chatId)) ?? {};
-
-/**
  * Saves the given settings keys and keeps all others. The merge happens in
  * the statement itself, so two admins changing different settings at the
- * same time cannot overwrite each other
+ * same time cannot overwrite each other. Returns all saved settings, or null
+ * when the database failed
  * @example
- * await updateGroupSettings(-1001, { maxReports: 8 });
+ * const settings = await updateGroupSettings(-1001, { maxReports: 8 });
  */
 export const updateGroupSettings = async (
   chatId: number,
   patch: Record<string, unknown>
-): Promise<boolean> => {
+): Promise<Record<string, any> | null> => {
   try {
-    await pool.query(
+    const result = await pool.query(
       `INSERT INTO group_settings (chat_id, settings, updated_at)
        VALUES ($1, $2, NOW())
        ON CONFLICT (chat_id)
-       DO UPDATE SET settings = group_settings.settings || EXCLUDED.settings, updated_at = NOW()`,
+       DO UPDATE SET settings = group_settings.settings || EXCLUDED.settings, updated_at = NOW()
+       RETURNING settings`,
       [chatId, JSON.stringify(patch)]
     );
 
     logger.info("Group settings updated", { chatId, settings: patch });
-    return true;
+    return result.rows[0]?.settings ?? null;
   } catch (error) {
     logger.error("Database error updating group settings", { error, chatId });
-    return false;
+    return null;
   }
 };
 
@@ -502,38 +504,6 @@ export const bindWhitelistUser = async (
       username,
     });
     return null;
-  }
-};
-
-/**
- * Get report statistics for a message
- * @example
- * const stats = await getMessageReportStats(123);
- */
-export const getMessageReportStats = async (
-  messageId: number
-): Promise<{
-  reportCount: number;
-  reporters: number[];
-}> => {
-  try {
-    const result = await pool.query(
-      `SELECT COUNT(*) as count, array_agg(reporter_user_id) as reporters 
-       FROM message_reports WHERE message_id = $1`,
-      [messageId]
-    );
-
-    const row = result.rows[0];
-    return {
-      reportCount: parseInt(row.count) || 0,
-      reporters: row.reporters || [],
-    };
-  } catch (error) {
-    logger.error("Database error getting message report stats", {
-      error,
-      messageId,
-    });
-    return { reportCount: 0, reporters: [] };
   }
 };
 
