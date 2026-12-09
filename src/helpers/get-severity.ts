@@ -14,6 +14,7 @@ const getSeverityForContentType = (
     case "gambling":
     case "financial":
     case "scam":
+    case "crypto":
       return "high";
     case "tickets":
       return "medium";

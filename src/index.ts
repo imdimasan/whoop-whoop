@@ -16,9 +16,9 @@ import {
 import {
   showSettingsMenu,
   handleSettingsCallback,
-  handleSettingUpdate,
-  handleSettingsBack,
+  handleWhitelistReply,
 } from "./handlers/settings.js";
+import { isAdminMessage } from "./helpers/chat-admin.js";
 import {
   welcomePrivateMessage,
   welcomeGroupMessage,
@@ -129,6 +129,11 @@ const startBot = async (): Promise<void> => {
     }
 
     if (chat.type === "group" || chat.type === "supergroup") {
+      // An admin's answer to the whitelist prompt is a settings action
+      if (await handleWhitelistReply(ctx)) {
+        return;
+      }
+
       await handleMessage(ctx);
     }
   });
@@ -303,9 +308,9 @@ const registerCommands = (bot: Bot<IBotContext>): void => {
 
   // Settings command (admin only)
   bot.command("settings", async (ctx) => {
-    const { from, chat } = ctx;
+    const { message, chat } = ctx;
 
-    if (!from || !chat) {
+    if (!message || !chat) {
       return;
     }
 
@@ -314,12 +319,8 @@ const registerCommands = (bot: Bot<IBotContext>): void => {
       return;
     }
 
-    // Check if user is admin
-    const member = await ctx.getChatMember(from.id);
-    const isAdmin =
-      member.status === "administrator" || member.status === "creator";
-
-    if (!isAdmin) {
+    // Anonymous admins write as the group itself; the helper accepts them
+    if (!(await isAdminMessage(ctx, message))) {
       await ctx.reply(errorMessages.adminOnly);
       return;
     }
@@ -381,7 +382,7 @@ const registerCommands = (bot: Bot<IBotContext>): void => {
     // Handle the report with message ID
     const result = await handleReport(
       ctx,
-      targetUser.id,
+      targetUser,
       targetMessage.message_id
     );
 
@@ -412,50 +413,18 @@ const registerCommands = (bot: Bot<IBotContext>): void => {
     }
   });
 
-  // Handle callback queries for settings
+  // Handle callback queries for settings: every settings button, old menus
+  // included, goes through one admin check
   bot.on("callback_query", async (ctx) => {
     const { data } = ctx.callbackQuery || {};
 
-    if (!data) {
-      return;
-    }
-
-    // Back to settings (check this first before generic settings_)
-    if (data === "settings_back") {
-      await handleSettingsBack(ctx);
-      return;
-    }
-
-    // Settings callbacks
-    if (data.startsWith("settings_")) {
+    if (data?.startsWith("settings_") || data?.startsWith("set_")) {
       await handleSettingsCallback(ctx);
       return;
     }
 
-    // Mute duration callbacks
-    if (data.startsWith("set_mute_")) {
-      const minutes = parseInt(data.replace("set_mute_", ""));
-      await handleSettingUpdate(ctx, "mute", minutes);
-      return;
-    }
-
-    // Max reports callbacks
-    if (data.startsWith("set_reports_")) {
-      const reports = parseInt(data.replace("set_reports_", ""));
-      await handleSettingUpdate(ctx, "reports", reports);
-      return;
-    }
-
-    // Delete messages callbacks
-    if (data === "set_delete_true") {
-      await handleSettingUpdate(ctx, "delete", true);
-      return;
-    }
-
-    if (data === "set_delete_false") {
-      await handleSettingUpdate(ctx, "delete", false);
-      return;
-    }
+    // Unknown button: stop its loading state
+    await ctx.answerCallbackQuery();
   });
 
   logger.info("Commands registered");

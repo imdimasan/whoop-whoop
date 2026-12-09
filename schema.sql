@@ -19,6 +19,17 @@ CREATE TABLE IF NOT EXISTS group_settings (
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Users exempted from moderation per group (managed in /settings)
+CREATE TABLE IF NOT EXISTS whitelisted_users (
+  id SERIAL PRIMARY KEY,
+  chat_id BIGINT NOT NULL,
+  username VARCHAR(32) NOT NULL, -- lowercase, without "@"
+  user_id BIGINT, -- account first seen with this username, NULL until then
+  added_by BIGINT NOT NULL,
+  added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (chat_id, username)
+);
+
 -- Indexes for better performance
 CREATE INDEX IF NOT EXISTS idx_message_reports_message_id ON message_reports(message_id);
 CREATE INDEX IF NOT EXISTS idx_message_reports_chat_id ON message_reports(chat_id);
