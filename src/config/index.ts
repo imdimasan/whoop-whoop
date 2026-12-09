@@ -95,13 +95,6 @@ export const getConfig = (): IConfig => {
       // weak one is logged instead of acted on
       minConfidence: readNumber("IMAGE_MIN_CONFIDENCE", 0.8, 0, 1),
     },
-    moderation: {
-      thresholds: {
-        ban: parseFloat(process.env.BAN_THRESHOLD || "0.95"),
-        mute: parseFloat(process.env.MUTE_THRESHOLD || "0.8"),
-        delete: parseFloat(process.env.DELETE_THRESHOLD || "0.3"),
-      },
-    },
     logging: {
       level: process.env.LOG_LEVEL || "info",
     },

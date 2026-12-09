@@ -1,10 +1,10 @@
-import { Pool } from "pg";
+import { ClientConfig, Pool } from "pg";
 import { logger } from "../utils/logger.js";
 
 /**
- * Database connection pool
+ * Connection settings shared by the pool and the policy change listener
  */
-const pool = new Pool({
+export const connectionOptions: ClientConfig = {
   connectionString: process.env.DATABASE_URL,
   ssl:
     process.env.NODE_ENV === "production"
@@ -19,7 +19,12 @@ const pool = new Pool({
   // transaction in psql) cannot pile up abandoned queries on the server
   statement_timeout: 8000,
   lock_timeout: 3000,
-});
+};
+
+/**
+ * Database connection pool
+ */
+const pool = new Pool(connectionOptions);
 
 /**
  * Test connection on startup

@@ -11,7 +11,7 @@ An AI-powered Telegram moderation bot with comprehensive content classification 
 - **🧩 Topic Switches**: Admins turn individual moderation topics off per group (all are on by default)
 - **🛡 Whitelist**: Admins exempt trusted users (e.g. advertisers) from moderation per group
 - **🗄️ Database-Driven**: PostgreSQL storage for persistent settings and message-based reporting
-- **🚫 Direct Actions**: No warning system - immediate delete/mute/ban based on AI confidence
+- **🚫 Direct Actions**: No warning system - immediate mute or ban on the AI verdict
 - **🧠 Smart Context Analysis**: Advanced AI prompts with context-aware detection and false positive prevention
 
 ## 🚀 Quick Start
@@ -45,7 +45,6 @@ The setup wizard will ask for:
 - **Bot Username**: Your bot's username (default: yourbotname_bot)
 - **Database URL**: PostgreSQL connection string
   - Example: `postgresql://username:password@host:port/database`
-- **Action Thresholds**: AI confidence levels for ban/mute/delete actions (0.0-1.0)
 
 Optional environment variables:
 
@@ -70,10 +69,10 @@ npm start
 ### 5. Deploying on Railway
 
 - Set the bot's `DATABASE_URL` to the reference variable `${{Postgres.DATABASE_URL}}` so it connects over the private network. Do not paste the public `*.proxy.rlwy.net` URL: it stops working as soon as the database's public TCP proxy is removed or changed, and the running bot keeps the stale address.
-- The bot keeps moderating while the database is unreachable (settings, reports and moderation history are disabled until it is back) and logs `Database is unavailable` on every retry, so check the logs after changing database settings.
+- The bot keeps moderating while the database is unreachable (settings, reports and moderation history are disabled until it is back) and logs `Database is unavailable` on every retry, so check the logs after changing database settings. Once a group's settings are cached, its messages do not wait for the database: records, `/report` and `/stats` run beside message handling. While the database hangs, a group's first message after a start or after a settings change, and `/settings` with its buttons, can still wait 5–10 s for it.
 - `railpack.json` starts the bot with `node dist/index.js` instead of `npm start`: only then the process receives `SIGTERM` and can shut down gracefully. Leave "Custom Start Command" in the service settings empty (or set it to `node dist/index.js`), otherwise it replaces this.
 - Set the draining time (service settings → Deploy, or the `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` variable) to `40` seconds. Railway's default is `0`: the old deployment is killed right after `SIGTERM`. With `40` it finishes the message it is handling (the bot allows itself 35 s) and confirms it to Telegram; a message that takes longer is not confirmed, so the new deployment gets it again.
-- Run exactly one replica, and do not run the bot locally with the production token: Telegram allows one poller per token.
+- Run exactly one replica, and do not run the bot locally with the production token: Telegram allows one poller per token. During a deploy the old and new instances overlap for a few seconds; a settings change made in one reaches the other at once (Postgres `LISTEN/NOTIFY`, log line `Listening for policy changes of other processes`).
 - `engines.node` in `package.json` keeps Node.js at major version 24; each build installs the newest 24.x release that is at least 14 days old.
 
 ## 🔧 Bot Setup in Telegram
@@ -118,7 +117,7 @@ The bot uses advanced AI classification to detect and categorize content into:
 
 - **Drug-related content**: Sales, advertisements, drug names, slang, controlled substances
 - **Job offers**: ANY job mentions, employment offers, suspicious hiring (very strict detection)
-- **Gambling content**: Casino promotions, betting sites, gambling advertisements, recruiting for online casinos and betting (an ordinary vacancy at a land-based casino, or at the office or studio of a licensed gambling company in Georgia, is a job offer)
+- **Gambling content**: Casino promotions, betting sites, gambling advertisements, online casinos pushed with a bonus, promo code, link or referral (also when phrased as a question or a story), recruiting for online casinos and betting (an ordinary vacancy at a land-based casino, or at the office or studio of a licensed gambling company in Georgia, is a job offer; questions about visiting a casino in Batumi or Tbilisi, warnings and job seekers are not gambling)
 - **Ticket sales**: Event tickets, concert tickets, sports tickets
 - **Financial schemes**: Loans, credits, fast-money offers, get-rich-quick promises (NOT regular sales)
 - **Scams & dubious services**: Fake documents (driver's licenses, certificates), paid "problem solving" with authorities, data lookups, selling bank cards or accounts, money-recovery fraud (NOT legitimate local services)
@@ -135,14 +134,13 @@ The bot uses advanced AI classification to detect and categorize content into:
 
 ### 3. **Action Levels**
 
-- **Delete**: Low-severity violations with auto-deleting warning message
-- **Mute**: Medium-severity violations with temporary restriction
-- **Ban**: High-severity violations with permanent removal
+- **Mute**: ticket sales — a temporary restriction (the group's mute duration) and a warning that stays in the chat; the post is kept so members can `/report` it
+- **Ban**: every other topic — the post (with the rest of its album) is deleted and the sender is banned permanently
 
 ### 4. **Community Reporting System**
 
 - Users reply to problematic messages with `/report` command
-- Message-based tracking (not user-based) with PostgreSQL storage
+- Message-based tracking (not user-based) with PostgreSQL storage; message ids repeat across groups, so reports are counted per group
 - Configurable threshold per group (default: 10 reports, range: 1-30)
 - Automatic ban when threshold reached with community notification
 - Prevents spam reports with duplicate detection
@@ -153,7 +151,7 @@ Each group can configure via `/settings` command:
 
 - **Mute Duration**: 5 minutes to 24 hours (configurable per group)
 - **Report Threshold**: 1-30 reports needed for ban (default: 10)
-- **Moderation Topics**: every topic (drugs, jobs, gambling, tickets, financial, scam, crypto) can be switched off. Messages are still classified as before, but a verdict in a switched-off topic is only logged (`Topic is switched off in this chat`); with every topic off the AI is not called at all. All topics are on by default, and topics added later start switched on
+- **Moderation Topics**: every topic (drugs, jobs, gambling, tickets, financial, scam, crypto) can be switched off. Messages are still classified as before, but a verdict in a switched-off topic is only logged (`Topic is switched off in this chat`); with every topic off the AI is not called at all. A post that makes a second, separate offer in a topic that is still on (e.g. concert tickets and a vacancy in one post) is acted on for that topic (`acting on another topic of the post`). All topics are on by default, and topics added later start switched on
 - **Whitelist**: messages of these users are not moderated at all (new, edited and albums), and reports against them do not count. Tap «➕ Добавить» and reply to the bot's prompt with one or more usernames, each with @ or as a t.me link (`@username`, `t.me/username`); a word without @ is not taken, so ordinary words in the answer are never whitelisted. Tap a name to remove it. The whitelist matches the sender, never a username mentioned in the text, so add the account that actually posts. A username is pinned to the first account seen with it in the group, so whoever gets the username later is not trusted. Up to 50 users per group
 - Settings persist across bot restarts with PostgreSQL storage
 - Admin-only configuration with inline keyboard interface: every button checks that an admin pressed it
@@ -199,7 +197,7 @@ Each group can configure via `/settings` command:
 ### A message was not moderated:
 
 - `Sender is whitelisted, moderation skipped`: the sender is in the group's whitelist (`/settings` → 🛡 Белый список)
-- `Topic is switched off in this chat`: the verdict's topic is off in `/settings` → 🧩 Темы модерации
+- `Topic is switched off in this chat`: the verdict's topic is off in `/settings` → 🧩 Темы модерации, and the post makes no separate offer in a topic that is on
 - `Whitelisted username is used by another account, moderating`: the username moved to another account after it was pinned; remove the entry and add it again if the new account is trusted
 
 ### User gets banned accidentally:
@@ -207,7 +205,7 @@ Each group can configure via `/settings` command:
 - Check user ID in database moderation logs
 - Use `/stats` command to view recent moderation actions
 - Check console logs for moderation decisions and AI confidence scores
-- Adjust action thresholds in group settings if needed
+- `Verdict reused for a repeated text`: the same text got this verdict within the last 6 hours (repeats are not sent to the AI again)
 - Review AI classification reasoning in logs
 
 ### How to find username by user ID:
@@ -242,7 +240,9 @@ src/
 
 - `src/services/openai.ts` - AI analysis and content classification
 - `src/handlers/settings.ts` - Interactive settings interface with inline keyboards (topics, whitelist)
-- `src/services/chat-policy.ts` - Cached per-group policy: switched-off topics and the whitelist
+- `src/services/chat-policy.ts` - Cached per-group policy: switched-off topics, the whitelist and the /settings values
+- `src/services/policy-events.ts` - Tells other running instances about policy changes (Postgres LISTEN/NOTIFY)
+- `src/helpers/background-tasks.ts` - Work that must not hold up message handling (records, reports, stats); drained on shutdown
 - `src/handlers/moderation.ts` - Message processing and action handling
 - `src/services/database.ts` - PostgreSQL operations and moderation tracking
 - `src/helpers/image-gate.ts` - When a post's image is checked (no real text, or a link)
@@ -258,7 +258,7 @@ Modify prompts in `src/config/prompts/content-classification.md`:
 
 - Content classification categories: `drugs`, `jobs`, `gambling`, `tickets`, `financial`, `scam`, `crypto`, `default`
 - Update detection rules and examples
-- Adjust confidence thresholds in configuration
+- Image verdicts below `IMAGE_MIN_CONFIDENCE` are only logged; text verdicts act at any confidence
 - Add a new category to `CONTENT_TYPES` in `src/interfaces/i-content.ts`, give it an action in `src/helpers/get-action.ts` and a name for the `/settings` topics menu in `topicLabels` (`src/config/messages.ts`)
 
 ## 🎯 Bot Focus Areas
@@ -273,7 +273,7 @@ Modify prompts in `src/config/prompts/content-classification.md`:
 - **Crypto spam**: Buying crypto for a premium, selling below the market, P2P earning schemes, signals and investment pools, giveaways behind a wallet connect
 - **Ticket sales**: Event tickets, concert tickets
 - Analyzes both text and image content (OpenAI vision)
-- Immediate action without warnings based on AI confidence
+- Immediate action without warnings
 
 ### Secondary: Community Safety
 

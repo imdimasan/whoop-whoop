@@ -1,6 +1,7 @@
 import { Message, User } from "grammy/types";
 import { analyzeMessage } from "../services/openai.js";
 import {
+  getChatSettings,
   hasEnabledCategories,
   isCategoryEnabled,
   isWhitelisted,
@@ -8,11 +9,9 @@ import {
 import { logger } from "../utils/logger.js";
 import { TModerationAction } from "../interfaces/i-actions.js";
 import { IBotContext } from "../interfaces/i-bot.js";
-import {
-  addReport,
-  getGroupSettings,
-  recordModerationAction,
-} from "../services/database.js";
+import { IModerationResult } from "../interfaces/i-moderation.js";
+import { addReport, recordModerationAction } from "../services/database.js";
+import { runInBackground } from "../helpers/background-tasks.js";
 import {
   bannedUserMessage,
   defaultReasons,
@@ -62,6 +61,31 @@ const autoDeleteMessage = async (
       logger.debug("Failed to auto-delete message", { error, messageId });
     }
   }, delayMs);
+};
+
+/**
+ * Posts a notice in the chat and deletes it after a while. A failure is only
+ * logged: the action it reports has already been taken
+ * @example
+ * await postNotice(ctx, bannedUserMessage(name, reason), 30000);
+ */
+const postNotice = async (
+  ctx: IBotContext,
+  html: string,
+  deleteAfterMs?: number
+): Promise<void> => {
+  try {
+    const reply = await ctx.reply(html, { parse_mode: "HTML" });
+
+    if (deleteAfterMs) {
+      await autoDeleteMessage(ctx, reply.message_id, deleteAfterMs);
+    }
+  } catch (error) {
+    logger.warn("Could not post moderation notice", {
+      chatId: ctx.chat?.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 };
 
 /**
@@ -197,7 +221,9 @@ const moderatePost = async (
     return;
   }
 
-  // The admins switched this topic off in /settings: the verdict is only logged
+  // The admins switched this topic off in /settings: act on another topic the
+  // post fits by itself (two offers in one post), or only log the verdict
+  let verdict = moderationResult;
   const { category } = moderationResult;
 
   if (
@@ -205,12 +231,39 @@ const moderatePost = async (
     category !== "default" &&
     !(await isCategoryEnabled(first.chat.id, category))
   ) {
-    logger.info("Topic is switched off in this chat, no action taken", {
-      chatId: first.chat.id,
-      userId: from.id,
-      category,
-    });
-    return;
+    let fallback: IModerationResult | undefined;
+
+    for (const alternative of moderationResult.alternatives ?? []) {
+      if (
+        alternative.category &&
+        alternative.category !== "default" &&
+        (await isCategoryEnabled(first.chat.id, alternative.category))
+      ) {
+        fallback = alternative;
+        break;
+      }
+    }
+
+    if (!fallback) {
+      logger.info("Topic is switched off in this chat, no action taken", {
+        chatId: first.chat.id,
+        userId: from.id,
+        category,
+        also: moderationResult.alternatives?.map((item) => item.category),
+      });
+      return;
+    }
+
+    logger.info(
+      "Topic is switched off in this chat, acting on another topic of the post",
+      {
+        chatId: first.chat.id,
+        userId: from.id,
+        category,
+        actingOn: fallback.category,
+      }
+    );
+    verdict = fallback;
   }
 
   // Apply cooldown to prevent rapid successive actions
@@ -223,7 +276,7 @@ const moderatePost = async (
     // The sender was just acted on here. A ban does not remove posts that
     // were already queued, so delete this one too; skip the second ban,
     // notice and record
-    if (moderationResult.suggestedAction === "ban") {
+    if (verdict.suggestedAction === "ban") {
       await Promise.all(
         messages.map((message) =>
           ctx.api
@@ -236,7 +289,7 @@ const moderatePost = async (
     logger.info("Repeat verdict within cooldown", {
       userId: from.id,
       chatId: first.chat.id,
-      action: moderationResult.suggestedAction,
+      action: verdict.suggestedAction,
     });
     return;
   }
@@ -244,7 +297,7 @@ const moderatePost = async (
   // Update last action timestamp
   lastModerationAction.set(cooldownKey, now);
 
-  await takeAction(ctx, first, moderationResult.suggestedAction, moderationResult.reason, {
+  await takeAction(ctx, first, verdict.suggestedAction, verdict.reason, {
     extraMessageIds: messages.slice(1).map((message) => message.message_id),
     recordedContent: caption || (images.length ? IMAGE_ONLY_CONTENT : null),
   });
@@ -422,9 +475,8 @@ const muteUser = async (
   }
 
   try {
-    // Get group-specific mute duration
-    const groupSettings = await getGroupSettings(chat.id);
-    const muteDurationMinutes = groupSettings.muteDurationMinutes || 60;
+    // From the cached settings: the database may be slow or down
+    const { muteDurationMinutes } = await getChatSettings(chat.id);
 
     // Calculate mute duration
     const untilDate = Math.floor(Date.now() / 1000) + muteDurationMinutes * 60;
@@ -448,26 +500,25 @@ const muteUser = async (
       }
     );
 
-    // Send ticket sale warning message
-    const warningMsg = ticketSaleWarningMessage(
-      from.first_name || from.username || "User",
-      reason || "Potential ticket sale detected"
+    // Recorded beside the update loop: a hung database must not stall it
+    runInBackground("record mute", () =>
+      recordModerationAction(
+        chat.id,
+        from.id,
+        "mute",
+        reason || defaultReasons.policyViolation,
+        recordedContent,
+        muteDurationMinutes
+      )
     );
 
-    // For autodelete make this const = reply then use autodelete below
-    await ctx.reply(warningMsg, { parse_mode: "HTML" });
-
-    // // Auto-delete the warning message after 60 seconds
-    // await autoDeleteMessage(ctx, reply.message_id, 60000);
-
-    // Record the moderation action in database
-    await recordModerationAction(
-      chat.id,
-      from.id,
-      "mute",
-      reason || defaultReasons.policyViolation,
-      recordedContent,
-      muteDurationMinutes
+    // The warning stays in the chat (members use it to /report the post)
+    await postNotice(
+      ctx,
+      ticketSaleWarningMessage(
+        from.first_name || from.username || "User",
+        reason || "Potential ticket sale detected"
+      )
     );
 
     logger.info("User muted, message kept", {
@@ -521,25 +572,25 @@ const banUser = async (
     // Ban user
     await ctx.banChatMember(from.id);
 
-    // Send notification
-    const banMsg = bannedUserMessage(
-      from.username || from.first_name,
-      reason || defaultReasons.severeViolation
+    // Recorded beside the update loop: a hung database must not stall it
+    runInBackground("record ban", () =>
+      recordModerationAction(
+        chat.id,
+        from.id,
+        "ban",
+        reason || defaultReasons.severeViolation,
+        recordedContent,
+        null
+      )
     );
 
-    const reply = await ctx.reply(banMsg, { parse_mode: "HTML" });
-
-    // Auto-delete the ban notification after 30 seconds
-    await autoDeleteMessage(ctx, reply.message_id, 30000);
-
-    // Record the moderation action in database
-    await recordModerationAction(
-      chat.id,
-      from.id,
-      "ban",
-      reason || defaultReasons.severeViolation,
-      recordedContent,
-      null
+    await postNotice(
+      ctx,
+      bannedUserMessage(
+        from.username || from.first_name,
+        reason || defaultReasons.severeViolation
+      ),
+      30000
     );
 
     logger.info("User banned and message deleted", {
@@ -583,9 +634,8 @@ export const handleReport = async (
     };
   }
 
-  // Get group-specific settings (with fallback to default)
-  const groupSettings = await getGroupSettings(chat.id);
-  const maxReports = groupSettings.maxReports || 10;
+  // From the cached settings: the database may be slow or down
+  const { maxReports, deleteReportedMessages } = await getChatSettings(chat.id);
 
   // Add report to database
   const result = await addReport(
@@ -616,12 +666,7 @@ export const handleReport = async (
   if (result.reportCount >= maxReports) {
     // Ban the user
     try {
-      // Check if we should delete reported messages (configurable)
-      const groupSettings = await getGroupSettings(chat.id);
-      const shouldDeleteMessages =
-        groupSettings.deleteReportedMessages !== false; // Default true
-
-      if (shouldDeleteMessages) {
+      if (deleteReportedMessages) {
         // Try to delete the reported message
         try {
           await ctx.api.deleteMessage(chat.id, targetMessageId);
@@ -647,23 +692,22 @@ export const handleReport = async (
       // Ban the user
       await ctx.banChatMember(targetUserId);
 
-      // Send community ban message
-      const banMsg = communityBannedUserMessage(`User ${targetUserId}`);
+      runInBackground("record ban by reports", () =>
+        recordModerationAction(
+          chat.id,
+          targetUserId,
+          "ban",
+          "Заблокирован по жалобам участников группы",
+          null,
+          null,
+          "community_reports"
+        )
+      );
 
-      const reply = await ctx.reply(banMsg, { parse_mode: "HTML" });
-
-      // Auto-delete after 30 seconds
-      await autoDeleteMessage(ctx, reply.message_id, 30000);
-
-      // Record the moderation action in database
-      await recordModerationAction(
-        chat.id,
-        targetUserId,
-        "ban",
-        "Заблокирован по жалобам участников группы",
-        null,
-        null,
-        "community_reports"
+      // Stays in the chat: it is the answer to the /report as well
+      await postNotice(
+        ctx,
+        communityBannedUserMessage(targetUser.username || targetUser.first_name)
       );
 
       logger.info("User banned by community reports", {

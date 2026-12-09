@@ -1,44 +1,19 @@
 import { TModeratedCategory } from "../interfaces/i-content";
+import escapeHtml from "../helpers/escape-html";
 
 const BOT_TITLE = `<b>that's the sound of da police</b> 🚔\n`;
 
 /**
- * Mild violation warning message (auto-deletes)
- * @example
- * const msg = mildViolationWarning('John', 'Неподходящий язык');
- */
-export const mildViolationWarning = (
-  firstName: string,
-  reason: string
-): string =>
-  `${BOT_TITLE}\n` +
-  `Сообщение ${firstName} было удалено.\n` +
-  `Причина: ${reason}\n`;
-
-/**
- * User muted notification message
- * @example
- * const msg = mutedUserMessage('John', 5, 'Repeated violations');
- */
-export const mutedUserMessage = (
-  firstName: string,
-  durationMinutes: number,
-  reason: string
-): string =>
-  `${BOT_TITLE}\n` +
-  `${firstName} заблокирован на ${durationMinutes} минут.\n` +
-  `Причина: ${reason}`;
-
-/**
- * User banned notification message
+ * User banned notification message. Takes raw text: names may contain "<" or
+ * "&", which would make Telegram reject the whole HTML message
  * @example
  * const msg = bannedUserMessage('John', 'Severe policy violation');
  */
 export const bannedUserMessage = (username: string, reason: string): string => {
   return (
     `${BOT_TITLE}\n` +
-    `${username} навсегда заблокирован.\n` +
-    `Причина: ${reason}`
+    `${escapeHtml(username)} навсегда заблокирован.\n` +
+    `Причина: ${escapeHtml(reason)}`
   );
 };
 
@@ -50,7 +25,7 @@ export const bannedUserMessage = (username: string, reason: string): string => {
 export const communityBannedUserMessage = (username: string): string => {
   return (
     `${BOT_TITLE}\n` +
-    `${username} заблокирован на основании жалоб участников группы.`
+    `${escapeHtml(username)} заблокирован на основании жалоб участников группы.`
   );
 };
 
@@ -64,8 +39,10 @@ export const ticketSaleWarningMessage = (
   aiExplanation: string
 ): string =>
   `${BOT_TITLE}\n` +
-  `⚠️ <b>Сообщение ${firstName} имеет высокий риск мошенничества</b> ⚠️\n\n` +
-  `<b>Причина:</b>\n${aiExplanation}\n\n` +
+  `⚠️ <b>Сообщение ${escapeHtml(
+    firstName
+  )} имеет высокий риск мошенничества</b> ⚠️\n\n` +
+  `<b>Причина:</b>\n${escapeHtml(aiExplanation)}\n\n` +
   `<b>Для блокировки пользователя:</b>\n` +
   `1) Выберите сообщение которое оставил пользователь и нажмите ответить\n` +
   `2)Затем отправьте команду /report.\n`;
@@ -77,7 +54,8 @@ export const ticketSaleWarningMessage = (
  */
 export const welcomePrivateMessage = (botUsername: string): string => {
   return (
-    `👋 <b>В городе новый шериф: ${botUsername}!</b>\n` + `${BOT_TITLE}\n\n`
+    `👋 <b>В городе новый шериф: ${escapeHtml(botUsername)}!</b>\n` +
+    `${BOT_TITLE}\n\n`
   );
 };
 
@@ -89,7 +67,7 @@ export const welcomePrivateMessage = (botUsername: string): string => {
 export const welcomeGroupMessage = (botUsername: string): string => {
   return (
     `${BOT_TITLE}\n` +
-    `${botUsername} активен!\n` +
+    `${escapeHtml(botUsername)} активен!\n` +
     `Я буду автоматически модерировать сообщения в этой группе.\n` +
     `Убедитесь, что у меня есть права администратора для удаления сообщений и ограничения пользователей.`
   );
@@ -183,7 +161,7 @@ export const statsMessage = (
       moderationStats.topReasons.length > 0
         ? moderationStats.topReasons
             .slice(0, 3)
-            .map((r) => `• ${r.reason}: ${r.count}`)
+            .map((r) => `• ${escapeHtml(r.reason)}: ${r.count}`)
             .join("\n")
         : "Нет данных";
 
@@ -200,7 +178,7 @@ export const statsMessage = (
   return (
     `${BOT_TITLE}\n` +
     `<b>Статистика модерации</b>\n\n` +
-    `Группа: ${groupTitle}\n` +
+    `Группа: ${escapeHtml(groupTitle)}\n` +
     `Статус бота: ${permissionStatus}\n` +
     `OpenAI: ✅ Подключен\n\n` +
     `<b>Права:</b>\n` +

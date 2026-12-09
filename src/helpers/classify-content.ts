@@ -1,4 +1,4 @@
-import { createHmac } from "crypto";
+import { createHash, createHmac } from "crypto";
 import OpenAI, { BadRequestError } from "openai";
 import type {
   ChatCompletionContentPart,
@@ -11,7 +11,14 @@ import {
   CONTENT_CLASSIFICATION_PROMPT,
   IMAGE_POSTS_PROMPT,
 } from "../config/prompts/index.js";
-import { CONTENT_TYPES, TContentType } from "../interfaces/i-content";
+import {
+  CATEGORY_RANK,
+  CONTENT_TYPES,
+  isModeratedCategory,
+  MODERATED_CATEGORIES,
+  TContentType,
+  TModeratedCategory,
+} from "../interfaces/i-content";
 
 // Updates are handled one by one, so a slow classification stalls moderation
 // in every group. The SDK timeout (default: 10 minutes) limits one attempt
@@ -27,6 +34,13 @@ const MAX_COMPLETION_TOKENS = 500;
 // Report a streak of failed classifications every N messages: a streak means
 // messages are not being moderated at all (expired key, quota, outage)
 const FAILURE_STREAK_REPORT_EVERY = 20;
+
+// About a quarter of the texts classified are repeats (the same ad posted
+// again, the same reply). A verdict depends only on the text, so a repeat
+// within this window reuses it instead of paying for another call. Memory
+// only: a deploy (and with it a prompt change) starts from scratch
+const VERDICT_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const VERDICT_CACHE_MAX_ENTRIES = 5000;
 
 // Initialize OpenAI client
 const openai = new OpenAI({
@@ -61,9 +75,14 @@ const VERDICT_FORMAT: ResponseFormatJSONSchema = {
       properties: {
         category: { type: "string", enum: [...CONTENT_TYPES] },
         confidence: { type: "number" },
+        // Before the reasoning: an answer cut off in the reasoning keeps it
+        also: {
+          type: "array",
+          items: { type: "string", enum: [...MODERATED_CATEGORIES] },
+        },
         reasoning: { type: "string" },
       },
-      required: ["category", "confidence", "reasoning"],
+      required: ["category", "confidence", "also", "reasoning"],
       additionalProperties: false,
     },
   },
@@ -96,6 +115,12 @@ export interface IClassificationInput {
 export interface IClassificationResult {
   category: TContentType;
   confidence: number;
+  /**
+   * Other categories the post fits by itself (two offers in one post), in
+   * rule order; acted on when the admins switched the category off.
+   * Empty for "default"
+   */
+  also: TModeratedCategory[];
   reasoning: string;
   /** Set when there is no verdict and "default" is only the fail-open answer */
   failed?: TClassificationFailure;
@@ -144,7 +169,88 @@ const unmoderated = (
   failed: TClassificationFailure
 ): IClassificationResult => {
   recordFailure();
-  return { category: "default", confidence: 0, reasoning, failed };
+  return { category: "default", confidence: 0, also: [], reasoning, failed };
+};
+
+/**
+ * Keeps the valid extra categories of a verdict: known, not the verdict's own
+ * category, no repeats, in rule order; none for "default"
+ * @example
+ * toAlso(["tickets", "jobs", "x"], "jobs"); // ["tickets"]
+ */
+const toAlso = (
+  value: unknown,
+  category: TContentType
+): TModeratedCategory[] => {
+  if (category === "default" || !Array.isArray(value)) {
+    return [];
+  }
+
+  return [...new Set(value.filter(isModeratedCategory))]
+    .filter((item) => item !== category)
+    .sort((a, b) => CATEGORY_RANK[a] - CATEGORY_RANK[b]);
+};
+
+const verdictCache = new Map<
+  string,
+  { verdict: IClassificationResult; expiresAt: number }
+>();
+
+/**
+ * Cache key of a text-only classification (the text itself is not kept)
+ * @example
+ * verdictKey("Продам велосипед"); // "9f2c…"
+ */
+const verdictKey = (text: string): string =>
+  createHash("sha256").update(text).digest("hex");
+
+/**
+ * A verdict given to the same text recently, if any
+ * @example
+ * const cached = cachedVerdict("Продам велосипед");
+ */
+const cachedVerdict = (text: string): IClassificationResult | undefined => {
+  const key = verdictKey(text);
+  const entry = verdictCache.get(key);
+
+  if (!entry) {
+    return undefined;
+  }
+
+  verdictCache.delete(key);
+
+  if (entry.expiresAt <= Date.now()) {
+    return undefined;
+  }
+
+  // Re-inserted: the map's order is the eviction order
+  verdictCache.set(key, entry);
+
+  return { ...entry.verdict, also: [...entry.verdict.also] };
+};
+
+/**
+ * Remembers a verdict for repeats of the same text; the oldest entry goes
+ * when the cache is full
+ * @example
+ * rememberVerdict("Продам велосипед", verdict);
+ */
+const rememberVerdict = (
+  text: string,
+  verdict: IClassificationResult
+): void => {
+  verdictCache.set(verdictKey(text), {
+    verdict: { ...verdict, also: [...verdict.also] },
+    expiresAt: Date.now() + VERDICT_CACHE_TTL_MS,
+  });
+
+  if (verdictCache.size > VERDICT_CACHE_MAX_ENTRIES) {
+    const oldest = verdictCache.keys().next().value;
+
+    if (oldest !== undefined) {
+      verdictCache.delete(oldest);
+    }
+  }
 };
 
 /**
@@ -214,6 +320,7 @@ const parseVerdict = (content: string): IClassificationResult | null => {
     return {
       category,
       confidence: toConfidence(parsed.confidence),
+      also: toAlso(parsed.also, category),
       reasoning: typeof parsed.reasoning === "string" ? parsed.reasoning : "",
     };
   } catch {
@@ -222,15 +329,15 @@ const parseVerdict = (content: string): IClassificationResult | null => {
 };
 
 /**
- * Reads category and confidence from an answer cut off at the token limit.
- * They come before the reasoning, so a caption that asks for an endless
- * explanation cannot turn the verdict into a fail-open pass
+ * Reads category, confidence and (when complete) "also" from an answer cut
+ * off at the token limit. They come before the reasoning, so a caption that
+ * asks for an endless explanation cannot turn the verdict into a fail-open pass
  * @example
  * salvageTruncated('{"category":"drugs","confidence":0.97,"reasoning":"Длинн');
  */
 const salvageTruncated = (content: string): IClassificationResult | null => {
   const match = content.match(
-    /^\s*\{\s*"category"\s*:\s*"([a-z]+)"\s*,\s*"confidence"\s*:\s*(-?[\d.]+(?:[eE][-+]?\d+)?)/
+    /^\s*\{\s*"category"\s*:\s*"([a-z]+)"\s*,\s*"confidence"\s*:\s*(-?[\d.]+(?:[eE][-+]?\d+)?)\s*(?:,\s*"also"\s*:\s*(\[[^\]]*\]))?/
   );
   const category = CONTENT_TYPES.find((type) => type === match?.[1]);
 
@@ -238,9 +345,23 @@ const salvageTruncated = (content: string): IClassificationResult | null => {
     return null;
   }
 
+  // "also" comes before the reasoning: kept when its list closed before the
+  // cut, so a caption asking for an endless explanation cannot hide a second
+  // offer either
+  let also: unknown = [];
+
+  if (match[3]) {
+    try {
+      also = JSON.parse(match[3]);
+    } catch {
+      also = [];
+    }
+  }
+
   return {
     category,
     confidence: toConfidence(Number(match[2])),
+    also: toAlso(also, category),
     reasoning: "Ответ модели обрезан по лимиту токенов",
   };
 };
@@ -263,6 +384,20 @@ const classifyContent = async (
   input: IClassificationInput
 ): Promise<IClassificationResult> => {
   const imageCount = input.images?.length ?? 0;
+
+  // Only text-only posts: with images the answer depends on more than the text
+  if (!imageCount) {
+    const cached = cachedVerdict(input.text);
+
+    if (cached) {
+      logger.info("Verdict reused for a repeated text", {
+        category: cached.category,
+        also: cached.also,
+        messagePreview: input.text.substring(0, 50),
+      });
+      return cached;
+    }
+  }
 
   try {
     logger.info("Classifying content with AI", {
@@ -351,8 +486,13 @@ const classifyContent = async (
     logger.info("Content classified", {
       category: verdict.category,
       confidence: verdict.confidence,
+      also: verdict.also,
       reasoning: verdict.reasoning,
     });
+
+    if (!imageCount) {
+      rememberVerdict(input.text, verdict);
+    }
 
     return verdict;
   } catch (error) {

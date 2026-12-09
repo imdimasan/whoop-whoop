@@ -8,6 +8,12 @@ import {
 } from "./handlers/moderation.js";
 import { getModerationStats } from "./services/database.js";
 import { flushPendingAlbums } from "./helpers/media-group.js";
+import {
+  drainBackgroundTasks,
+  runInBackground,
+} from "./helpers/background-tasks.js";
+import { startPolicySync, stopPolicySync } from "./services/chat-policy.js";
+import escapeHtml from "./helpers/escape-html.js";
 import { IBotContext } from "./interfaces/i-bot.js";
 import {
   initializeTablesWithRetry,
@@ -31,6 +37,10 @@ import {
 // message being handled may wait up to 30 s for the AI classification plus a
 // few Telegram and DB calls; Railway's draining time must be longer than this
 const SHUTDOWN_TIMEOUT_MS = 35000;
+
+// Records and reports still being written when polling stops get this long
+// (within SHUTDOWN_TIMEOUT_MS) before the database pool is closed
+const BACKGROUND_DRAIN_MS = 10000;
 
 // During a deploy the old instance still polls for a moment, and Telegram
 // answers one of the two polls with 409 Conflict: wait it out, do not exit
@@ -273,37 +283,41 @@ const registerCommands = (bot: Bot<IBotContext>): void => {
       return;
     }
 
-    // Check bot permissions
-    const botMember = await ctx.getChatMember(ctx.me.id);
-    const canDelete =
-      botMember.status === "administrator" && botMember.can_delete_messages;
-    const canRestrict =
-      botMember.status === "administrator" && botMember.can_restrict_members;
+    // Reads the database: runs beside the one-update-at-a-time loop, so a
+    // slow database cannot hold up moderation in every group
+    runInBackground("stats command", async () => {
+      // Check bot permissions
+      const botMember = await ctx.getChatMember(ctx.me.id);
+      const canDelete =
+        botMember.status === "administrator" && botMember.can_delete_messages;
+      const canRestrict =
+        botMember.status === "administrator" && botMember.can_restrict_members;
 
-    const missingPerms = [];
-    if (!canDelete) missingPerms.push("Delete messages");
-    if (!canRestrict) missingPerms.push("Restrict members");
+      const missingPerms = [];
+      if (!canDelete) missingPerms.push("Delete messages");
+      if (!canRestrict) missingPerms.push("Restrict members");
 
-    // Get moderation statistics from database
-    const moderationStats = await getModerationStats(chat.id);
+      // Get moderation statistics from database
+      const moderationStats = await getModerationStats(chat.id);
 
-    const statsMsg = statsMessage(
-      chat.title || "Unknown",
-      canDelete,
-      canRestrict,
-      missingPerms,
-      moderationStats
-    );
-    const reply = await ctx.reply(statsMsg, { parse_mode: "HTML" });
+      const statsMsg = statsMessage(
+        chat.title || "Unknown",
+        canDelete,
+        canRestrict,
+        missingPerms,
+        moderationStats
+      );
+      const reply = await ctx.reply(statsMsg, { parse_mode: "HTML" });
 
-    // Auto-delete stats message after 45 seconds
-    setTimeout(async () => {
-      try {
-        await ctx.api.deleteMessage(ctx.chat?.id || 0, reply.message_id);
-      } catch (error) {
-        // Ignore deletion errors
-      }
-    }, 45000);
+      // Auto-delete stats message after 45 seconds
+      setTimeout(async () => {
+        try {
+          await ctx.api.deleteMessage(ctx.chat?.id || 0, reply.message_id);
+        } catch (error) {
+          // Ignore deletion errors
+        }
+      }, 45000);
+    });
   });
 
   // Settings command (admin only)
@@ -379,38 +393,41 @@ const registerCommands = (bot: Bot<IBotContext>): void => {
       return;
     }
 
-    // Handle the report with message ID
-    const result = await handleReport(
-      ctx,
-      targetUser,
-      targetMessage.message_id
-    );
+    // Writes to the database: runs beside the one-update-at-a-time loop,
+    // so a slow database cannot hold up moderation in every group. Reports
+    // of one chat still run in order: each one counts the others
+    runInBackground(
+      "report command",
+      async () => {
+        const result = await handleReport(
+          ctx,
+          targetUser,
+          targetMessage.message_id
+        );
 
-    // Update ban message with actual username
-    let responseMessage = result.message;
-    if (result.shouldBan && result.success) {
-      // Update the community ban message with proper username
-      const banMsg = `${
-        targetUser.username || targetUser.first_name
-      } заблокирован на основании жалоб участников группы.`;
-      responseMessage = banMsg;
-    }
-
-    const reply = await ctx.reply(
-      result.success ? `✅ ${responseMessage}` : `❌ ${result.message}`,
-      { parse_mode: "HTML" }
-    );
-
-    // Auto-delete response after 15 seconds (unless it's a ban message)
-    if (!result.shouldBan) {
-      setTimeout(async () => {
-        try {
-          await ctx.api.deleteMessage(chat.id, reply.message_id);
-        } catch (error) {
-          // Ignore deletion errors
+        // A ban already posted its notice, which answers the report too
+        if (result.shouldBan && result.success) {
+          return;
         }
-      }, 15000);
-    }
+
+        const reply = await ctx.reply(
+          escapeHtml(
+            result.success ? `✅ ${result.message}` : `❌ ${result.message}`
+          ),
+          { parse_mode: "HTML" }
+        );
+
+        // Auto-delete response after 15 seconds
+        setTimeout(async () => {
+          try {
+            await ctx.api.deleteMessage(chat.id, reply.message_id);
+          } catch (error) {
+            // Ignore deletion errors
+          }
+        }, 15000);
+      },
+      `report:${chat.id}`
+    );
   });
 
   // Handle callback queries for settings: every settings button, old menus
@@ -446,12 +463,20 @@ const main = async (): Promise<void> => {
     // in background, so moderation still starts without it
     await initializeTablesWithRetry();
 
+    // Policy changes saved by another instance (deploys overlap) reach this
+    // one's cache right away; reconnects by itself
+    startPolicySync();
+
     // Resolves only after a shutdown signal stopped the polling loop
     await startBot();
 
     // Buffered albums were already confirmed to Telegram: check them now or
     // never (the shutdown timeout still bounds this)
     await flushPendingAlbums();
+
+    // Records and reports still being written need the pool
+    await drainBackgroundTasks(BACKGROUND_DRAIN_MS);
+    await stopPolicySync();
 
     await closeDatabase();
     logger.info("Shutdown complete");
