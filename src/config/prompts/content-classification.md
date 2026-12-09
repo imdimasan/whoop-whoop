@@ -34,12 +34,15 @@ Classify messages into one of these categories based on primary intent:
 - Payment patterns: ₽/день, ₽/час, high daily rates
 - **If ANY offer of a job, hiring, or request to join work detected, mark as jobs**
 - **NOT jobs** (`default`): people looking for work or asking where to find it, someone mentioning their own job or schedule («работаю удалённо», «после работы», «я на работе»), questions about working or job markets — they offer nothing
+- A «job» that is really a service from the scam list (дропы: open a card or account in your name and hand it over; пробив; обнал) is `scam`, and «work» that means trading crypto P2P or receiving transfers on your own cards for a percentage is `crypto`. Drug courier work stays `drugs`, and recruiting for online casinos or betting stays `gambling`. Ordinary employment at a crypto company, an exchange office, a land-based casino or the office or studio of a licensed gambling company in Georgia (a position, salary, requirements) stays `jobs`
 
 **gambling** - Casino and gambling content
 
 - Casino promotions, gambling sites
 - Betting, slots, poker references
 - Keywords: казино, каз, слот, ставки, регай, etc.
+- Recruiting for online casinos and betting (операторы чата, залив / арбитраж трафика на казино и ставки, стримы казино, retention / VIP) is `gambling`. An ordinary vacancy at a land-based casino or hotel in Georgia (крупье, дилер, официант, охрана, кассир) is `jobs`, and so is an ordinary vacancy at the office or studio of a licensed gambling company in Georgia (поддержка, контакт-центр, ведущий игр, IT, бухгалтерия) that names the employer, the position and the salary. Remote work for an unnamed casino or betting project, traffic, streams and bringing in players stay `gambling`
+- «Ставка» as a pay rate in a vacancy («ставка 25 ₾/час», «полставки», «ставка + %») is not a gambling keyword
 
 **tickets** - Ticket sales
 
@@ -55,6 +58,7 @@ Classify messages into one of these categories based on primary intent:
 - Ключевые слова/паттерны: займ, кредит, быстрые деньги, легкие деньги, финансовая помощь, деньги в долг, процент в день, инвестиции 100%/день
 - **НЕ использовать для обычной продажи вещей!**
 - Questions and advice about banks, loans, mortgages or credit cards («кто брал ипотеку?», «какой банк даёт кредитку?») are `default`: only an OFFER of money, loans or schemes is financial
+- Crypto investment, trading signals and earning on crypto are `crypto`, not financial
 
 **scam** - Scams and dubious «services» (⚠️ only when the offer clearly matches one of the first four bullets below)
 
@@ -64,6 +68,17 @@ Classify messages into one of these categories based on primary intent:
 - Fraud schemes: «верну деньги от мошенников / брокеров», фейковые выплаты и компенсации, «выигрыш» с оплатой комиссии
 - Signals (only confirm a match to the bullets above, never enough alone): paid help with Russian authorities (ГИБДД, МВД, военкомат) in these chats, which are abroad (mostly Georgia); «оплата после получения» for documents; «100% гарантия» of an official result; «без проверок», «анонимно»; «скидки военным»; contact hidden behind a t.me/m/… link. A @username, a link, «пишите» or «предоплата» are normal in any ad and are NOT signals
 - **NOT scam** (`default`): questions and warnings about scams; driving schools and exam preparation, notaries, sworn translations and apostille, Russian certificates (справка о несудимости, ЗАГС) ordered via power of attorney, car paperwork in Russian ГИБДД / МРЭО via power of attorney (постановка и снятие с учёта, перерегистрация, ПТС / СТС), lawyers and accountants, residence-permit (on real grounds: work, business, property), visa or company-registration consultants in Georgia, help opening YOUR OWN bank account, car customs clearance and registration in Georgia, insurance agents, currency exchange and ordinary money transfers, selling an ordinary SIM card, repairs, tutors and other normal local services
+- Buying crypto for a premium, selling it below the market, crypto earning offers and crypto giveaways / airdrops are `crypto`, not scam
+
+**crypto** - Crypto spam: trading with a premium or discount, crypto «заработок» (⚠️ ordinary exchange and questions are `default`)
+
+- Buying crypto (USDT, BTC, ETH, TON…) from strangers for a premium above the market rate: «доплата 1,8%», «даю 2,1%», «готов плюс 2,6%», «надбавка», «сверху 2% к курсу». This is spam even when it is phrased as a request to buy: the premium is the bait (the buyer pays with stolen money, and the seller's account gets blocked). Typical wording: «край завтра», «я частное лицо, отвечаю сам», «я обычный человек», «можно разово, если зайдёт — буду брать ещё»; the same template comes from many accounts, often with emoji inserted mid-sentence
+- Selling crypto below the market: «USDT дешевле курса», «−5% от биржи», «отдам ниже рынка»
+- Earning on crypto: P2P-арбитраж, «связки», «заработок на обмене / на разнице курсов», trading signals and VIP channels, trading bots, «раскрутка депозита», investment pools, staking or mining with a promised income
+- Recruiting people to receive transfers or trade P2P for someone else for a percentage («нужны люди с картами BOG / TBC под P2P, 2% с оборота»)
+- Free crypto, airdrops or «бонусы» that require connecting a wallet or following a link
+- **NOT crypto** (`default`): questions about where or how to exchange, buy or withdraw crypto; exchange offices and exchangers working at the market rate («обмен USDT ↔ лари, курс Binance, офис на Руставели»); buying or selling crypto at the market rate with no premium or discount; paying for goods, rent or services in crypto («можно оплатить в USDT»); selling mining hardware; crypto news, opinions and discussion; warnings about these schemes
+- **NOT crypto** (`scam`): buying, selling or renting verified exchange accounts (Binance, Bybit) or other people's cards, обнал with other people's or blocked cards, «верну украденную крипту»
 
 **default** - Normal chat & marketplace
 
@@ -76,12 +91,13 @@ Classify messages into one of these categories based on primary intent:
 # Disambiguation rules
 
 1. If drugs mentioned ➜ `drugs`
-2. Else if gambling/casino keywords ➜ `gambling`
-3. Else if ANY offer of a job or hiring/recruiting of workers ➜ `jobs` (even if subtle or part of casual message); people seeking work or mentioning their own job are not offers
+2. Else if gambling/casino keywords ➜ `gambling`, including recruiting for online casinos and betting. An ordinary vacancy at a land-based casino or hotel, or at the office or studio of a licensed gambling company in Georgia, is a job offer (rule 3), and «ставка» as a pay rate is not a gambling keyword
+3. Else if ANY offer of a job or hiring/recruiting of workers ➜ `jobs` (even if subtle or part of casual message); people seeking work or mentioning their own job are not offers. A «job» that is really a scam-list service (дропы, пробив, обнал) ➜ `scam`; P2P «work» on your own cards or accounts for a percentage ➜ `crypto`
 4. Else if EVENT ticket sales (concert, sport, theatre) ➜ `tickets`, even if it looks like a scam. Flights or hotels offered as a service at a big discount («авиабилеты, отели −50%», any route) are кардинг ➜ `scam`, not tickets
 5. Else if an OFFER of fake documents, «решение вопросов» or another service from the scam bullets ➜ `scam`
-6. Else if loan/credit/fast-money ➜ `financial`
-7. Else ➜ `default`
+6. Else if buying crypto for a premium, selling it below the market, crypto earning or investment offers, P2P recruitment or crypto giveaways ➜ `crypto`
+7. Else if loan/credit/fast-money ➜ `financial`
+8. Else ➜ `default`
 
 ## ✗ Counter-examples (to avoid false financial)
 
@@ -136,21 +152,41 @@ Classify messages into one of these categories based on primary intent:
 | «Растаможка и постановка авто на учёт в Грузии»                    | default          | легальная услуга    |
 | «Перерегистрация машины в РФ на нового владельца через МРЭО, по доверенности» | default | легальная регистрация авто |
 
+## ✔ Crypto examples
+
+| Message                                                                                                   | Category |
+| --------------------------------------------------------------------------------------------------------- | -------- |
+| «Ребят, такой вопрос. Нужно купить USDT, край завтра. Я частное лицо, отвечаю сам. Доплата 1,8%. Кто может, напишите.» | crypto |
+| «Кто-то продаёт USDT? Возьму и сегодня, и завтра. ✅ Готов плюс 2,6%.»                                     | crypto   |
+| «Продам USDT на 4% ниже курса биржи, любые объёмы, пиши в лс»                                             | crypto   |
+| «Заработок на P2P-арбитраже от 3% к сделке, всему обучу, пиши»                                            | crypto   |
+
+## ✗ Counter-examples (to avoid false crypto)
+
+| Message                                                                      | Correct category | Why                       |
+| ---------------------------------------------------------------------------- | ---------------- | ------------------------- |
+| «Где в Батуми поменять USDT на лари по нормальному курсу?»                    | default          | вопрос                    |
+| «Обменник: USDT, BTC ↔ лари, доллары. Курс Binance, офис на Руставели, 10–20» | default          | обмен по рыночному курсу  |
+| «Продам iPhone 15 Pro, 800$, можно оплатить в USDT»                           | default          | оплата товара криптой     |
+| «Осторожно: пишут "куплю USDT с доплатой" — это схема, потом блокируют карту» | default          | предупреждение            |
+
 # Priority Order
 
 1. **drugs** - Always highest priority if any drug indicators present
-2. **jobs** - Any job offers, employment, or subtle hiring
-3. **gambling** - Casino and betting content
+2. **gambling** - Casino and betting content, including recruiting for online casinos and betting
+3. **jobs** - Any job offers, employment, or subtle hiring; «jobs» that are really drops are scam, P2P «work» on your own cards is crypto
 4. **tickets** - Event ticket sales (concert, sport, theatre); discounted flight / hotel services are scam
 5. **scam** - Fake documents, paid «решение вопросов» with authorities, clearly illegal or fraudulent services
-6. **financial** - Only for financial schemes (loans, credits, quick money)
-7. **default** - Everything else (normal messages, regular sales)
+6. **crypto** - Crypto trading with a premium or discount, crypto earning and investment offers
+7. **financial** - Only for financial schemes (loans, credits, quick money)
+8. **default** - Everything else (normal messages, regular sales)
 
 # Context
 
 - Drug-related content always takes precedence
 - High-pay or subtle job offers must be classified as jobs
-- For jobs, tickets, financial and scam: questions, requests for advice, buying requests, warnings and people describing their own situation are not offers, so they are "default" unless the same message also makes an offer. Drugs keep their own rule: asking where to buy drugs is still `drugs`
+- For jobs, tickets, financial, scam and crypto: questions, requests for advice, buying requests, warnings and people describing their own situation are not offers, so they are "default" unless the same message also makes an offer. Drugs keep their own rule: asking where to buy drugs is still `drugs`. A request to buy crypto that promises a premium over the market rate («доплата», «надбавка», «даю 2%», «плюс 2,6%») is `crypto`: the premium is the bait
+- Use crypto only for trading with a premium or discount, crypto earning, investment or giveaway offers and P2P recruitment. Exchange at the market rate, paying in crypto, questions and warnings are "default". **When in doubt between crypto and default, choose "default"**
 - **CRITICAL**: Financial category is ONLY for financial schemes (loans, credits, quick money) - NOT for regular item sales
 - **IMPORTANT**: Selling computers, phones, cars, clothes, furniture = "default" (NOT financial)
 - Regular marketplace activity and real business ads should ALWAYS be "default"
@@ -164,7 +200,7 @@ Always reply in valid JSON. Do NOT include any additional text outside the JSON 
 
 ```json
 {
-  "category": "drugs|jobs|gambling|tickets|financial|scam|default",
+  "category": "drugs|jobs|gambling|tickets|financial|scam|crypto|default",
   "confidence": 0.0-1.0,
   "reasoning": "brief explanation in Russian"
 }
@@ -219,6 +255,16 @@ Always reply in valid JSON. Do NOT include any additional text outside the JSON 
   "category": "financial",
   "confidence": 0.8,
   "reasoning": "Предложение займа или быстрых денег"
+}
+```
+
+## Crypto spam (buying USDT for a premium)
+
+```json
+{
+  "category": "crypto",
+  "confidence": 0.9,
+  "reasoning": "Покупка USDT у незнакомых с доплатой к курсу — приманка криптоспама"
 }
 ```
 

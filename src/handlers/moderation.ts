@@ -1,5 +1,10 @@
-import { Message } from "grammy/types";
+import { Message, User } from "grammy/types";
 import { analyzeMessage } from "../services/openai.js";
+import {
+  hasEnabledCategories,
+  isCategoryEnabled,
+  isWhitelisted,
+} from "../services/chat-policy.js";
 import { logger } from "../utils/logger.js";
 import { TModerationAction } from "../interfaces/i-actions.js";
 import { IBotContext } from "../interfaces/i-bot.js";
@@ -153,6 +158,11 @@ const moderatePost = async (
     return;
   }
 
+  // Every topic is switched off here: no verdict could lead to an action
+  if (!(await hasEnabledCategories(first.chat.id))) {
+    return;
+  }
+
   if (!(await botCanModerate(ctx))) {
     return;
   }
@@ -184,6 +194,22 @@ const moderatePost = async (
   });
 
   if (!moderationResult.shouldModerate) {
+    return;
+  }
+
+  // The admins switched this topic off in /settings: the verdict is only logged
+  const { category } = moderationResult;
+
+  if (
+    category &&
+    category !== "default" &&
+    !(await isCategoryEnabled(first.chat.id, category))
+  ) {
+    logger.info("Topic is switched off in this chat, no action taken", {
+      chatId: first.chat.id,
+      userId: from.id,
+      category,
+    });
     return;
   }
 
@@ -259,6 +285,16 @@ const processMessageForModeration = async (
       logger.debug("Skipping command from moderation", {
         userId: from.id,
         command: (message.text ?? "").split(" ")[0],
+      });
+      return;
+    }
+
+    // The admins exempted this sender in /settings (checked per album item
+    // too, before it is buffered)
+    if (await isWhitelisted(message.chat.id, from)) {
+      logger.info("Sender is whitelisted, moderation skipped", {
+        chatId: message.chat.id,
+        userId: from.id,
       });
       return;
     }
@@ -519,14 +555,15 @@ const banUser = async (
 /**
  * Handles user report for a specific message
  * @example
- * const result = await handleReport(ctx, targetUserId, messageId);
+ * const result = await handleReport(ctx, targetMessage.from, messageId);
  */
 export const handleReport = async (
   ctx: IBotContext,
-  targetUserId: number,
+  targetUser: User,
   targetMessageId: number
 ): Promise<{ success: boolean; message: string; shouldBan?: boolean }> => {
   const { from, chat } = ctx;
+  const targetUserId = targetUser.id;
 
   if (!from || !chat) {
     return { success: false, message: "Ошибка: недостаточно данных" };
@@ -535,6 +572,15 @@ export const handleReport = async (
   // Prevent self-reporting
   if (from.id === targetUserId) {
     return { success: false, message: "Нельзя пожаловаться на самого себя" };
+  }
+
+  // The admins trusted this user in /settings, so reports cannot ban them
+  if (await isWhitelisted(chat.id, targetUser)) {
+    return {
+      success: false,
+      message:
+        "Пользователь в белом списке группы, жалобы на него не принимаются. Обратитесь к администраторам",
+    };
   }
 
   // Get group-specific settings (with fallback to default)

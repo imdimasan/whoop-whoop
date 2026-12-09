@@ -35,6 +35,11 @@ const getActionForContentType = (
         action: "ban",
         reason: "Обнаружен скам: сомнительные услуги или поддельные документы",
       };
+    case "crypto":
+      return {
+        action: "ban",
+        reason: "Обнаружен криптоспам (обмен с доплатой, крипто-заработок)",
+      };
     case "tickets":
       return {
         action: "mute",

@@ -79,6 +79,7 @@ export const analyzeMessage = async (
       severity: getSeverityForContentType(contentType),
       suggestedAction: action,
       confidence: classification.confidence,
+      category: contentType,
     };
 
     logger.info("Message analysis result", {

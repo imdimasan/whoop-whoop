@@ -1,13 +1,15 @@
 # 🤖 Whoop Whoop Telegram Moderation Bot
 
-An AI-powered Telegram moderation bot with comprehensive content classification system, image analysis, and community-driven reporting. Specializes in detecting drugs, suspicious job offers, gambling, ticket fraud, financial schemes, and scams.
+An AI-powered Telegram moderation bot with comprehensive content classification system, image analysis, and community-driven reporting. Specializes in detecting drugs, suspicious job offers, gambling, ticket fraud, financial schemes, scams, and crypto spam.
 
 ## ✨ Features
 
-- **🎯 Multi-Category Detection**: Comprehensive content classification for drugs, jobs, gambling, tickets, financial schemes, and scams
+- **🎯 Multi-Category Detection**: Comprehensive content classification for drugs, jobs, gambling, tickets, financial schemes, scams, and crypto spam
 - **🖼️ Image Analysis**: Photos are checked by an OpenAI vision model, including ads that consist only of pictures
 - **👥 Community Reports**: Users can report messages with `/report` command for community-based moderation
 - **⚙️ Interactive Settings**: Group-specific configuration via inline keyboard interface
+- **🧩 Topic Switches**: Admins turn individual moderation topics off per group (all are on by default)
+- **🛡 Whitelist**: Admins exempt trusted users (e.g. advertisers) from moderation per group
 - **🗄️ Database-Driven**: PostgreSQL storage for persistent settings and message-based reporting
 - **🚫 Direct Actions**: No warning system - immediate delete/mute/ban based on AI confidence
 - **🧠 Smart Context Analysis**: Advanced AI prompts with context-aware detection and false positive prevention
@@ -94,6 +96,7 @@ npm start
 
    - Send `/settings` in the group (admin only)
    - Set mute duration and report thresholds per group
+   - Switch moderation topics off or whitelist trusted users if needed
 
 4. **Test the bot**:
    - Send `/start` in the group
@@ -115,10 +118,11 @@ The bot uses advanced AI classification to detect and categorize content into:
 
 - **Drug-related content**: Sales, advertisements, drug names, slang, controlled substances
 - **Job offers**: ANY job mentions, employment offers, suspicious hiring (very strict detection)
-- **Gambling content**: Casino promotions, betting sites, gambling advertisements
+- **Gambling content**: Casino promotions, betting sites, gambling advertisements, recruiting for online casinos and betting (an ordinary vacancy at a land-based casino, or at the office or studio of a licensed gambling company in Georgia, is a job offer)
 - **Ticket sales**: Event tickets, concert tickets, sports tickets
 - **Financial schemes**: Loans, credits, fast-money offers, get-rich-quick promises (NOT regular sales)
 - **Scams & dubious services**: Fake documents (driver's licenses, certificates), paid "problem solving" with authorities, data lookups, selling bank cards or accounts, money-recovery fraud (NOT legitimate local services)
+- **Crypto spam**: Buying crypto from strangers for a premium («доплата 2%», the bait of a money-laundering scheme), selling it below the market, P2P earning schemes and recruiting people with bank cards for them, crypto investment offers and giveaways (NOT exchange offices, exchange at the market rate or paying in crypto)
 - **Default content**: Normal chat, regular marketplace sales, legitimate business ads
 
 ### 2. **Image Analysis**
@@ -149,9 +153,10 @@ Each group can configure via `/settings` command:
 
 - **Mute Duration**: 5 minutes to 24 hours (configurable per group)
 - **Report Threshold**: 1-30 reports needed for ban (default: 10)
-- **Action Thresholds**: AI confidence levels for ban/mute/delete actions
+- **Moderation Topics**: every topic (drugs, jobs, gambling, tickets, financial, scam, crypto) can be switched off. Messages are still classified as before, but a verdict in a switched-off topic is only logged (`Topic is switched off in this chat`); with every topic off the AI is not called at all. All topics are on by default, and topics added later start switched on
+- **Whitelist**: messages of these users are not moderated at all (new, edited and albums), and reports against them do not count. Tap «➕ Добавить» and reply to the bot's prompt with one or more usernames, each with @ or as a t.me link (`@username`, `t.me/username`); a word without @ is not taken, so ordinary words in the answer are never whitelisted. Tap a name to remove it. The whitelist matches the sender, never a username mentioned in the text, so add the account that actually posts. A username is pinned to the first account seen with it in the group, so whoever gets the username later is not trusted. Up to 50 users per group
 - Settings persist across bot restarts with PostgreSQL storage
-- Admin-only configuration with inline keyboard interface
+- Admin-only configuration with inline keyboard interface: every button checks that an admin pressed it
 
 ## 🔒 Security & Privacy
 
@@ -190,6 +195,12 @@ Each group can configure via `/settings` command:
 - A photo with a caption of 10+ letters and no link is judged by its caption only (by design)
 - Look for `Daily image analysis limit reached` or `Image download failed` in the logs
 - `Classification usage` log lines show `imageTokens` when an image reached the model
+
+### A message was not moderated:
+
+- `Sender is whitelisted, moderation skipped`: the sender is in the group's whitelist (`/settings` → 🛡 Белый список)
+- `Topic is switched off in this chat`: the verdict's topic is off in `/settings` → 🧩 Темы модерации
+- `Whitelisted username is used by another account, moderating`: the username moved to another account after it was pinned; remove the entry and add it again if the new account is trusted
 
 ### User gets banned accidentally:
 
@@ -230,7 +241,8 @@ src/
 ### Key Files
 
 - `src/services/openai.ts` - AI analysis and content classification
-- `src/handlers/settings.ts` - Interactive settings interface with inline keyboards
+- `src/handlers/settings.ts` - Interactive settings interface with inline keyboards (topics, whitelist)
+- `src/services/chat-policy.ts` - Cached per-group policy: switched-off topics and the whitelist
 - `src/handlers/moderation.ts` - Message processing and action handling
 - `src/services/database.ts` - PostgreSQL operations and moderation tracking
 - `src/helpers/image-gate.ts` - When a post's image is checked (no real text, or a link)
@@ -244,10 +256,10 @@ src/
 
 Modify prompts in `src/config/prompts/content-classification.md`:
 
-- Content classification categories: `drugs`, `jobs`, `gambling`, `tickets`, `financial`, `scam`, `default`
+- Content classification categories: `drugs`, `jobs`, `gambling`, `tickets`, `financial`, `scam`, `crypto`, `default`
 - Update detection rules and examples
 - Adjust confidence thresholds in configuration
-- Add a new category to `CONTENT_TYPES` in `src/interfaces/i-content.ts` and give it an action in `src/helpers/get-action.ts`
+- Add a new category to `CONTENT_TYPES` in `src/interfaces/i-content.ts`, give it an action in `src/helpers/get-action.ts` and a name for the `/settings` topics menu in `topicLabels` (`src/config/messages.ts`)
 
 ## 🎯 Bot Focus Areas
 
@@ -258,6 +270,7 @@ Modify prompts in `src/config/prompts/content-classification.md`:
 - **Gambling content**: Casino promotions, betting sites
 - **Financial schemes**: Loans, credits, fast-money offers (NOT regular sales)
 - **Scams & dubious services**: Fake documents, paid "problem solving" with authorities, other fraudulent services
+- **Crypto spam**: Buying crypto for a premium, selling below the market, P2P earning schemes, signals and investment pools, giveaways behind a wallet connect
 - **Ticket sales**: Event tickets, concert tickets
 - Analyzes both text and image content (OpenAI vision)
 - Immediate action without warnings based on AI confidence

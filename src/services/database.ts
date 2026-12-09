@@ -1,5 +1,7 @@
 import pool from "../database/connection.js";
 import { logger } from "../utils/logger.js";
+import { TModeratedCategory } from "../interfaces/i-content.js";
+import { IWhitelistEntry } from "../interfaces/i-whitelist.js";
 
 export interface MessageReport {
   id: number;
@@ -69,6 +71,19 @@ export const initializeTables = async (): Promise<void> => {
         duration_minutes INTEGER, -- NULL for permanent bans, number for mutes
         blocked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         blocked_by VARCHAR(50) DEFAULT 'bot' -- 'bot', 'admin', 'community_reports'
+      )
+    `);
+
+    // Create whitelisted_users table (users exempted from moderation per group)
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS whitelisted_users (
+        id SERIAL PRIMARY KEY,
+        chat_id BIGINT NOT NULL,
+        username VARCHAR(32) NOT NULL, -- lowercase, without "@"
+        user_id BIGINT, -- account first seen with this username, NULL until then
+        added_by BIGINT NOT NULL,
+        added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (chat_id, username)
       )
     `);
 
@@ -207,13 +222,14 @@ export const addReport = async (
 };
 
 /**
- * Get group settings
+ * Reads group settings; null when the database failed, so callers can tell
+ * "nothing configured" from "unknown"
  * @example
- * const settings = await getGroupSettings(-1001);
+ * const settings = await readGroupSettings(-1001);
  */
-export const getGroupSettings = async (
+export const readGroupSettings = async (
   chatId: number
-): Promise<Record<string, any>> => {
+): Promise<Record<string, any> | null> => {
   try {
     const result = await pool.query(
       `SELECT settings FROM group_settings WHERE chat_id = $1`,
@@ -223,33 +239,269 @@ export const getGroupSettings = async (
     return result.rows[0]?.settings || {};
   } catch (error) {
     logger.error("Database error getting group settings", { error, chatId });
-    return {};
+    return null;
   }
 };
 
 /**
- * Update group settings
+ * Get group settings (defaults when the database failed)
+ * @example
+ * const settings = await getGroupSettings(-1001);
+ */
+export const getGroupSettings = async (
+  chatId: number
+): Promise<Record<string, any>> => (await readGroupSettings(chatId)) ?? {};
+
+/**
+ * Saves the given settings keys and keeps all others. The merge happens in
+ * the statement itself, so two admins changing different settings at the
+ * same time cannot overwrite each other
  * @example
  * await updateGroupSettings(-1001, { maxReports: 8 });
  */
 export const updateGroupSettings = async (
   chatId: number,
-  settings: Record<string, any>
+  patch: Record<string, unknown>
 ): Promise<boolean> => {
   try {
     await pool.query(
-      `INSERT INTO group_settings (chat_id, settings, updated_at) 
-       VALUES ($1, $2, NOW()) 
-       ON CONFLICT (chat_id) 
-       DO UPDATE SET settings = $2, updated_at = NOW()`,
-      [chatId, JSON.stringify(settings)]
+      `INSERT INTO group_settings (chat_id, settings, updated_at)
+       VALUES ($1, $2, NOW())
+       ON CONFLICT (chat_id)
+       DO UPDATE SET settings = group_settings.settings || EXCLUDED.settings, updated_at = NOW()`,
+      [chatId, JSON.stringify(patch)]
     );
 
-    logger.info("Group settings updated", { chatId, settings });
+    logger.info("Group settings updated", { chatId, settings: patch });
     return true;
   } catch (error) {
     logger.error("Database error updating group settings", { error, chatId });
     return false;
+  }
+};
+
+// The stored list of switched-off topics, or an empty list when there is none
+const DISABLED_CATEGORIES_SQL = `(CASE WHEN jsonb_typeof(gs.settings->'disabledCategories') = 'array' THEN gs.settings->'disabledCategories' ELSE '[]'::jsonb END)`;
+
+/**
+ * Switches a moderation topic on or off for a group in one statement, so two
+ * admins switching topics at the same time cannot undo each other. Returns
+ * the saved settings, or null when the database failed
+ * @example
+ * const settings = await setCategoryEnabled(-1001, "crypto", false);
+ */
+export const setCategoryEnabled = async (
+  chatId: number,
+  category: TModeratedCategory,
+  enabled: boolean
+): Promise<Record<string, any> | null> => {
+  try {
+    const result = await pool.query(
+      `INSERT INTO group_settings AS gs (chat_id, settings, updated_at)
+       VALUES (
+         $1,
+         jsonb_build_object(
+           'disabledCategories',
+           CASE WHEN $3::boolean THEN '[]'::jsonb ELSE jsonb_build_array($2::text) END
+         ),
+         NOW()
+       )
+       ON CONFLICT (chat_id) DO UPDATE SET
+         settings = jsonb_set(
+           gs.settings,
+           '{disabledCategories}',
+           CASE
+             WHEN $3::boolean THEN ${DISABLED_CATEGORIES_SQL} - $2::text
+             WHEN ${DISABLED_CATEGORIES_SQL} ? $2::text THEN ${DISABLED_CATEGORIES_SQL}
+             ELSE ${DISABLED_CATEGORIES_SQL} || jsonb_build_array($2::text)
+           END
+         ),
+         updated_at = NOW()
+       RETURNING settings`,
+      [chatId, category, enabled]
+    );
+
+    logger.info("Moderation topic switched", { chatId, category, enabled });
+    return result.rows[0]?.settings ?? null;
+  } catch (error) {
+    logger.error("Database error switching moderation topic", {
+      error,
+      chatId,
+      category,
+    });
+    return null;
+  }
+};
+
+/**
+ * Maps a whitelisted_users row; BIGINT columns arrive as strings, and
+ * Telegram user ids fit a JS number
+ * @example
+ * const entry = toWhitelistEntry({ id: 1, username: "hr_team", user_id: null });
+ */
+const toWhitelistEntry = (row: {
+  id: number;
+  username: string;
+  user_id: string | null;
+}): IWhitelistEntry => ({
+  id: row.id,
+  username: row.username,
+  userId: row.user_id === null ? null : Number(row.user_id),
+});
+
+/**
+ * Whitelisted users of a group, oldest first; null when the database failed
+ * @example
+ * const entries = await listWhitelist(-1001);
+ */
+export const listWhitelist = async (
+  chatId: number
+): Promise<IWhitelistEntry[] | null> => {
+  try {
+    const result = await pool.query(
+      `SELECT id, username, user_id FROM whitelisted_users WHERE chat_id = $1 ORDER BY id`,
+      [chatId]
+    );
+
+    return result.rows.map(toWhitelistEntry);
+  } catch (error) {
+    logger.error("Database error getting whitelist", { error, chatId });
+    return null;
+  }
+};
+
+/**
+ * Adds usernames (lowercase, without "@") to a group's whitelist while it has
+ * room. The limit is a soft one: two admins adding at the same moment may
+ * pass it by a few entries. Null when the database failed
+ * @example
+ * const result = await addWhitelistUsernames(-1001, ["hr_team"], 123, 50);
+ */
+export const addWhitelistUsernames = async (
+  chatId: number,
+  usernames: string[],
+  addedBy: number,
+  limit: number
+): Promise<{
+  added: string[];
+  existing: string[];
+  overLimit: string[];
+} | null> => {
+  try {
+    const current = await pool.query(
+      `SELECT username FROM whitelisted_users WHERE chat_id = $1`,
+      [chatId]
+    );
+    const known = new Set<string>(current.rows.map((row) => row.username));
+    const fresh = [...new Set(usernames)].filter((name) => !known.has(name));
+    const room = Math.max(0, limit - known.size);
+    const toInsert = fresh.slice(0, room);
+
+    const added: string[] = [];
+
+    if (toInsert.length) {
+      const inserted = await pool.query(
+        `INSERT INTO whitelisted_users (chat_id, username, added_by)
+         SELECT $1, username, $3 FROM unnest($2::text[]) AS username
+         ON CONFLICT (chat_id, username) DO NOTHING
+         RETURNING username`,
+        [chatId, toInsert, addedBy]
+      );
+
+      added.push(...inserted.rows.map((row) => String(row.username)));
+    }
+
+    logger.info("Whitelist updated", { chatId, added, addedBy });
+
+    return {
+      added,
+      // Includes names another admin added between the two statements
+      existing: usernames.filter(
+        (name) =>
+          known.has(name) || (toInsert.includes(name) && !added.includes(name))
+      ),
+      overLimit: fresh.slice(room),
+    };
+  } catch (error) {
+    logger.error("Database error adding to whitelist", { error, chatId });
+    return null;
+  }
+};
+
+/**
+ * Removes one whitelist entry of a group. `removed` is null when the entry
+ * was already gone; the whole result is null when the database failed
+ * @example
+ * const result = await removeWhitelistEntry(-1001, 7);
+ */
+export const removeWhitelistEntry = async (
+  chatId: number,
+  entryId: number
+): Promise<{ removed: IWhitelistEntry | null } | null> => {
+  try {
+    // Scoped by chat: an entry id alone must never reach another group's list
+    const result = await pool.query(
+      `DELETE FROM whitelisted_users WHERE chat_id = $1 AND id = $2
+       RETURNING id, username, user_id`,
+      [chatId, entryId]
+    );
+    const removed = result.rows[0] ? toWhitelistEntry(result.rows[0]) : null;
+
+    logger.info("Whitelist entry removed", {
+      chatId,
+      entryId,
+      found: !!removed,
+    });
+    return { removed };
+  } catch (error) {
+    logger.error("Database error removing from whitelist", {
+      error,
+      chatId,
+      entryId,
+    });
+    return null;
+  }
+};
+
+/**
+ * Pins a whitelisted username to the account first seen with it, so whoever
+ * gets the username later is not trusted. Returns the account the entry is
+ * bound to now (an earlier binding wins), boundUserId null when the entry is
+ * gone, or null when the database failed
+ * @example
+ * const result = await bindWhitelistUser(-1001, "hr_team", 123);
+ */
+export const bindWhitelistUser = async (
+  chatId: number,
+  username: string,
+  userId: number
+): Promise<{ boundUserId: number | null } | null> => {
+  try {
+    const result = await pool.query(
+      `UPDATE whitelisted_users SET user_id = COALESCE(user_id, $3)
+       WHERE chat_id = $1 AND username = $2
+       RETURNING user_id`,
+      [chatId, username, userId]
+    );
+    const row = result.rows[0];
+    const boundUserId = row ? Number(row.user_id) : null;
+
+    if (boundUserId === userId) {
+      logger.info("Whitelisted username bound to account", {
+        chatId,
+        username,
+        userId,
+      });
+    }
+
+    return { boundUserId };
+  } catch (error) {
+    logger.error("Database error binding whitelisted user", {
+      error,
+      chatId,
+      username,
+    });
+    return null;
   }
 };
 
